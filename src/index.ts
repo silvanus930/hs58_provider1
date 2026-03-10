@@ -5,24 +5,12 @@
 
 import express from 'express';
 import cors from 'cors';
-import rateLimit from 'express-rate-limit';
 import OpenAI from 'openai';
 import { loadConfig, calculateCost, getModelPricing, isModelSupported, getSupportedModels, loadModels } from './config.js';
 import { DrainService } from './drain.js';
 import { VoucherStorage } from './storage.js';
 import { getPaymentHeaders } from './constants.js';
 import { formatUnits } from 'viem';
-import { SERVICE_MODELS, getServiceModelPricing, SERVICE_METADATA } from './serviceModels.js';
-import { calculateProviderPrice, SERVICE_TO_PROVIDER } from './pricing/pricingEngine.js';
-import { createDrainMiddleware } from './middleware/drainMiddleware.js';
-import { createTokenGuard } from './middleware/tokenGuard.js';
-import { createResearchRoute } from './routes/researchRoute.js';
-import { createDocumentRoute } from './routes/documentRoute.js';
-import multer from 'multer';
-import { createExtractionRoute } from './routes/extractionRoute.js';
-import { withOpenAIRetry } from './lib/openaiClient.js';
-import swaggerUi from 'swagger-ui-express';
-import { swaggerSpec } from './docs/swagger.js';
 
 // Load configuration
 const config = loadConfig();
@@ -38,95 +26,12 @@ const openai = new OpenAI({
 
 // Create Express app
 const app = express();
-app.use(
-  cors({
-    origin: [
-      'http://localhost:8080',
-      'http://127.0.0.1:8080',
-      ...(process.env.CORS_ORIGINS ? process.env.CORS_ORIGINS.split(',').map((o) => o.trim()) : []),
-    ].filter(Boolean),
-    credentials: true,
-  })
-);
-app.use(express.json({ limit: '2mb' }));
-
-const limiter = rateLimit({
-  windowMs: config.rateLimitWindow,
-  max: config.rateLimitMax,
-});
-app.use(limiter);
-
-app.use((req, res, next) => {
-  const start = Date.now();
-  res.on('finish', () => {
-    const executionTime = Date.now() - start;
-    const logData: Record<string, unknown> = {
-      method: req.method,
-      route: req.path,
-      statusCode: res.statusCode,
-      executionTime: `${executionTime}ms`,
-    };
-    if (res.getHeader('X-DRAIN-Cost')) {
-      logData.price = res.getHeader('X-DRAIN-Cost');
-    }
-    console.log(JSON.stringify(logData));
-  });
-  next();
-});
-
-app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
-
-const documentUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    const ok =
-      file.mimetype === 'application/pdf' ||
-      file.originalname?.toLowerCase().endsWith('.pdf');
-    cb(ok ? null : new Error('Only PDF files are allowed'));
-  },
-});
-
-// Multi-service routes: tokenGuard -> drain -> handler (order preserved)
-app.use('/research', createTokenGuard(config, 'research'), createDrainMiddleware(drainService, config, 'research'), createResearchRoute(drainService));
-app.use('/document', documentUpload.single('file'), createTokenGuard(config, 'document'), createDrainMiddleware(drainService, config, 'document'), createDocumentRoute(drainService));
-app.use('/extract', createTokenGuard(config, 'extract'), createDrainMiddleware(drainService, config, 'extract'), createExtractionRoute(drainService));
-
-app.get('/metadata', (_req, res) => {
-  res.setHeader('X-Provider-Speed', 'fast');
-  res.json({
-    provider: config.providerName,
-    version: '1.0.0',
-    services: SERVICE_METADATA.map((s) => s.id),
-    models: [...getSupportedModels(), ...SERVICE_MODELS],
-    cache: !!process.env.REDIS_URL,
-    streaming: true,
-    pricing: 'dynamic',
-    documentation: '/docs',
-    health: '/health',
-  });
-});
-
-app.get('/services', (_req, res) => {
-  res.setHeader('X-Provider-Speed', 'fast');
-  res.json({
-    services: SERVICE_METADATA.map(
-      ({ id, name, description, route, method, inputSchema, outputSchema }) => ({
-        id,
-        name,
-        description,
-        route,
-        method,
-        inputSchema,
-        outputSchema,
-      })
-    ),
-  });
-});
+app.use(cors());
+app.use(express.json());
 
 app.get('/v1/docs', (req, res) => {
-  const models = [...getSupportedModels(), ...SERVICE_MODELS];
-  res.type('text/plain').send(`# ${config.providerName}\n\nStandard OpenAI-compatible chat completions API. Payment via DRAIN protocol.\n\n## Services\n\n- POST /research - Research provider (query)\n- POST /document - Document analysis (PDF multipart)\n- POST /extract - Data extraction (url)\n\n## Request Format\n\nPOST /v1/chat/completions\nHeader: X-DRAIN-Voucher (required)\n\n{\n  "model": "<model-id>",\n  "messages": [{"role": "user", "content": "Your message"}],\n  "stream": false\n}\n\n## Available Models (${models.length})\n\n${models.join('\n')}\n\n## Pricing\n\nGET /v1/pricing for per-model token pricing.\n`);
+  const models = getSupportedModels();
+  res.type('text/plain').send(`# ${config.providerName}\n\nStandard OpenAI-compatible chat completions API. Payment via DRAIN protocol.\n\n## Request Format\n\nPOST /v1/chat/completions\nHeader: X-DRAIN-Voucher (required)\n\n{\n  "model": "<model-id>",\n  "messages": [{"role": "user", "content": "Your message"}],\n  "stream": false\n}\n\n## Available Models (${models.length})\n\n${models.join('\\n')}\n\n## Pricing\n\nGET /v1/pricing for per-model token pricing.\n`);
 });
 
 /**
@@ -136,21 +41,14 @@ app.get('/v1/docs', (req, res) => {
 app.get('/v1/pricing', (req, res) => {
   const pricing: Record<string, { inputPer1kTokens: string; outputPer1kTokens: string }> = {};
   
-  const allModels = [...getSupportedModels(), ...SERVICE_MODELS];
-  for (const model of allModels) {
-    const modelPricing = getModelPricing(model) ?? getServiceModelPricing(model);
+  for (const model of getSupportedModels()) {
+    const modelPricing = getModelPricing(model);
     if (modelPricing) {
       pricing[model] = {
         inputPer1kTokens: formatUnits(modelPricing.inputPer1k, 6),
         outputPer1kTokens: formatUnits(modelPricing.outputPer1k, 6),
       };
     }
-  }
-
-  const providers: Record<string, { price: number }> = {};
-  for (const [serviceType, providerId] of Object.entries(SERVICE_TO_PROVIDER)) {
-    const { price } = calculateProviderPrice(serviceType as 'research' | 'document' | 'extract');
-    providers[providerId] = { price };
   }
 
   res.json({
@@ -161,7 +59,6 @@ app.get('/v1/pricing', (req, res) => {
     decimals: 6,
     markup: `${(config.markup - 1) * 100}%`,
     models: pricing,
-    providers,
   });
 });
 
@@ -170,10 +67,9 @@ app.get('/v1/pricing', (req, res) => {
  * OpenAI-compatible models endpoint
  */
 app.get('/v1/models', (req, res) => {
-  const allModels = [...getSupportedModels(), ...SERVICE_MODELS];
-  const models = allModels.map(id => ({
+  const models = getSupportedModels().map(id => ({
     id,
-    object: 'model' as const,
+    object: 'model',
     created: Date.now(),
     owned_by: config.providerName.toLowerCase(),
   }));
@@ -188,7 +84,7 @@ app.get('/v1/models', (req, res) => {
  * POST /v1/chat/completions
  * OpenAI-compatible chat endpoint with DRAIN payments
  */
-app.post('/v1/chat/completions', createTokenGuard(config, 'chat'), async (req, res) => {
+app.post('/v1/chat/completions', async (req, res) => {
   const voucherHeader = req.headers['x-drain-voucher'] as string | undefined;
   
   // 1. Check voucher header present
@@ -271,20 +167,17 @@ app.post('/v1/chat/completions', createTokenGuard(config, 'chat'), async (req, r
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-DRAIN-Channel', voucher.channelId);
-      res.setHeader('X-Provider-Speed', 'fast');
 
       let inputTokens = 0;
       let outputTokens = 0;
       let fullContent = '';
 
-      const stream = await withOpenAIRetry(() =>
-        openai.chat.completions.create({
-          model: model,
-          messages: req.body.messages,
-          max_tokens: req.body.max_tokens,
-          stream: true,
-        })
-      );
+      const stream = await openai.chat.completions.create({
+        model: model,
+        messages: req.body.messages,
+        max_tokens: req.body.max_tokens,
+        stream: true,
+      });
 
       for await (const chunk of stream) {
         const content = chunk.choices[0]?.delta?.content || '';
@@ -313,7 +206,6 @@ app.post('/v1/chat/completions', createTokenGuard(config, 'chat'), async (req, r
       
       // Store voucher with actual cost
       drainService.storeVoucher(voucher, channelState, actualCost);
-      console.log(`[drain] chat drained ${actualCost} USDC`);
 
       // Send cost info
       const remaining = channelState.deposit - channelState.totalCharged - actualCost;
@@ -326,13 +218,11 @@ app.post('/v1/chat/completions', createTokenGuard(config, 'chat'), async (req, r
 
     } else {
       // === NON-STREAMING RESPONSE ===
-      const completion = await withOpenAIRetry(() =>
-        openai.chat.completions.create({
-          model: model,
-          messages: req.body.messages,
-          max_tokens: req.body.max_tokens,
-        })
-      );
+      const completion = await openai.chat.completions.create({
+        model: model,
+        messages: req.body.messages,
+        max_tokens: req.body.max_tokens,
+      });
 
       // Get actual token counts
       const inputTokens = completion.usage?.prompt_tokens ?? 0;
@@ -360,7 +250,6 @@ app.post('/v1/chat/completions', createTokenGuard(config, 'chat'), async (req, r
 
       // Store voucher
       drainService.storeVoucher(voucher, channelState, actualCost);
-      console.log(`[drain] chat drained ${actualCost} USDC`);
 
       // Calculate remaining
       const remaining = channelState.deposit - channelState.totalCharged - actualCost;
@@ -371,7 +260,6 @@ app.post('/v1/chat/completions', createTokenGuard(config, 'chat'), async (req, r
         'X-DRAIN-Total': (channelState.totalCharged + actualCost).toString(),
         'X-DRAIN-Remaining': remaining.toString(),
         'X-DRAIN-Channel': voucher.channelId,
-        'X-Provider-Speed': 'fast',
       }).json(completion);
     }
   } catch (error) {
@@ -470,10 +358,9 @@ app.post('/v1/close-channel', async (req, res) => {
 /**
  * Health check
  */
-app.get('/health', (_req, res) => {
-  res.setHeader('X-Provider-Speed', 'fast');
-  res.json({
-    status: 'ok',
+app.get('/health', (req, res) => {
+  res.json({ 
+    status: 'ok', 
     provider: drainService.getProviderAddress(),
     providerName: config.providerName,
   });

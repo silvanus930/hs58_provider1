@@ -32,12 +32,6 @@ export interface ProviderConfig {
   providerName: string;
   autoClaimIntervalMinutes: number;
   autoClaimBufferSeconds: number;
-  cacheTTL: number;
-  rateLimitMax: number;
-  rateLimitWindow: number;
-  maxInputTokens: number;
-  maxOutputTokens: number;
-  maxRequestCost: number;
 }
 
 /**

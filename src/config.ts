@@ -74,14 +74,9 @@ export async function loadModels(apiKey: string, markup: number, marketplaceUrl:
   const apiModels = allModels.filter(isChatModel);
   console.log(`  API returned ${allModels.length} models, ${apiModels.length} are chat models`);
   
-  let pricing: Record<string, { inputPerM: number; outputPerM: number }> = {};
-  try {
-    console.log('Fetching pricing from Marketplace...');
-    pricing = await fetchMarketplacePricing(marketplaceUrl);
-    console.log(`  Marketplace has ${Object.keys(pricing).length} prices configured`);
-  } catch (err) {
-    console.warn('  Marketplace pricing fetch failed, using default pricing:', err instanceof Error ? err.message : err);
-  }
+  console.log('Fetching pricing from Marketplace...');
+  const pricing = await fetchMarketplacePricing(marketplaceUrl);
+  console.log(`  Marketplace has ${Object.keys(pricing).length} prices configured`);
   
   activeModels = new Map();
   
@@ -111,11 +106,8 @@ export function loadConfig(): ProviderConfig {
   if (chainId !== 137 && chainId !== 80002) throw new Error(`Invalid CHAIN_ID: ${chainId}`);
   const markupPercent = parseInt(optionalEnv('MARKUP_PERCENT', '50'));
 
-  const openaiKey = requireEnv('OPENAI_API_KEY');
-  if (!openaiKey) throw new Error('OPENAI_API_KEY is required');
-
   return {
-    openaiApiKey: openaiKey,
+    openaiApiKey: requireEnv('OPENAI_API_KEY'),
     port: parseInt(optionalEnv('PORT', '3000')),
     host: optionalEnv('HOST', '0.0.0.0'),
     chainId,
@@ -129,12 +121,6 @@ export function loadConfig(): ProviderConfig {
     providerName: optionalEnv('PROVIDER_NAME', 'HS58-OpenAI'),
     autoClaimIntervalMinutes: parseInt(optionalEnv('AUTO_CLAIM_INTERVAL_MINUTES', '10')),
     autoClaimBufferSeconds: parseInt(optionalEnv('AUTO_CLAIM_BUFFER_SECONDS', '3600')),
-    cacheTTL: Number(optionalEnv('CACHE_TTL', '3600')),
-    rateLimitMax: Number(optionalEnv('RATE_LIMIT_MAX', '100')),
-    rateLimitWindow: Number(optionalEnv('RATE_LIMIT_WINDOW_MS', '60000')),
-    maxInputTokens: Number(optionalEnv('MAX_INPUT_TOKENS', '8000')),
-    maxOutputTokens: Number(optionalEnv('MAX_OUTPUT_TOKENS', '2000')),
-    maxRequestCost: Number(optionalEnv('MAX_REQUEST_COST', '0.05')),
   };
 }
 
